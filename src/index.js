@@ -24,6 +24,7 @@ import { createBudget, createBudgetStore } from "./budget.js";
 import { createCache } from "./cache.js";
 import { BASE_PATH, registerRoutes } from "./http.js";
 import { createLocalSource } from "./local.js";
+import { createStrataSource } from "./strata.js";
 import { createOfficialUsage } from "./official-usage.js";
 
 export const name = "deepseek-usage";
@@ -71,6 +72,11 @@ export function apply(ctx, config = {}) {
     config: config.local ?? {},
   });
 
+  const strata = createStrataSource({
+    runsDir: config.strata?.runsDir ?? config.strataRunsDir,
+    logger,
+  });
+
   const officialUsage = createOfficialUsage({ account, api, cache, logger });
   const budget = createBudget({ local, official: officialUsage, initial: config.budget ?? {}, store: createBudgetStore(ctx), logger });
   budget.register(ctx);
@@ -82,6 +88,7 @@ export function apply(ctx, config = {}) {
     api,
     cache,
     local,
+    strata,
     pricing: local.pricing,
     logger,
     lookbackMonths: config.lookbackMonths ?? 24,

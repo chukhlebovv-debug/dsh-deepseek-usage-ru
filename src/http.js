@@ -22,6 +22,8 @@ import { readFileSync, statSync } from "node:fs";
 
 import { UpstreamAuthError } from "./apiclient.js";
 import { buildReconcilePayload } from "./reconcile.js";
+import { STRATA_PATH, STRATA_REPORT_PATH } from "./strata.js";
+import { strataReportHtml } from "./report.js";
 
 export const VERSION = (() => {
   try {
@@ -801,7 +803,7 @@ export function registerRoutes(ctx, deps) {
 }
 
 function attachRoutes(ctx, httpServer, deps) {
-  const { account, api, cache, logger, local } = deps;
+  const { account, api, cache, logger, local, strata } = deps;
 
   const send = (res, status, value) => {
     const body = JSON.stringify(value);
@@ -1180,6 +1182,19 @@ function attachRoutes(ctx, httpServer, deps) {
       range: query.range,
     });
     return { ...payload, version: VERSION };
+  });
+
+  // Локальная модель (Страта): итоги прогонов передатчика задач из _strata/runs.
+  route(STRATA_PATH, async () => {
+    if (!strata) throw Object.assign(new Error("strata-unavailable"), { code: "strata-unavailable" });
+    return { ...strata.query(), version: VERSION };
+  });
+
+  // Отчёт «Токены и экономика» — HTML-страница, открывается кликом по чипу.
+  route(STRATA_REPORT_PATH, async (req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+    res.end(strataReportHtml());
+    return undefined;
   });
 
   route(RECONCILE_PATH, async (req) => {

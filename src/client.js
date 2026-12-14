@@ -1664,9 +1664,17 @@ function Dialog(props) {
         className: "d-page-tab",
         type: "button",
         role: "tab",
-        "aria-selected": page === "detail" ? "false" : "true",
+        "aria-selected": page === "calendar" ? "true" : "false",
         onClick: function () { setPage("calendar"); setOpen(""); },
         children: [svg(P.cal, 16), "Календарь расхода"],
+      }),
+      jsx("button", {
+        className: "d-page-tab",
+        type: "button",
+        role: "tab",
+        "aria-selected": page === "efficiency" ? "true" : "false",
+        onClick: function () { setPage("efficiency"); setOpen(""); },
+        children: "Эффективность",
       }),
     ],
   });
@@ -2142,7 +2150,7 @@ function Dialog(props) {
     className: "d-popup-content",
     children: [
       err ? jsx("div", { className: "d-chart-empty", children: err }) : null,
-      page === "detail" ? detailPage : calendarPage,
+      page === "detail" ? detailPage : page === "calendar" ? calendarPage : jsx(EfficiencyPage, {}),
       jsx("div", { className: "d-popup-footer", children: jsx("span", { children: mode === "local" ? "Логи сессий DSH · онлайн · стоимость по текущим ценам" : "Данные DeepSeek · задержка до 5 мин (GMT+8)" }) }),
     ],
   });
@@ -2240,6 +2248,11 @@ function DeepSeekUsageSeat(props) {
   var readyS = useState(false);
   var wide = props.wide !== false;
   useEffect(function () { injectStyles(); }, []);
+  useEffect(function () {
+    function openPanel() { setOpen(true); }
+    window.addEventListener("deepseek-usage:open-panel", openPanel);
+    return function () { window.removeEventListener("deepseek-usage:open-panel", openPanel); };
+  }, []);
   useEffect(function () {
     var alive = true;
     getBudget(true).then(function (value) { if (alive) { restoreRates(value); readyS[1](true); notifySource(); } }).catch(function () {});
@@ -2634,6 +2647,220 @@ function kabLastSessionId() {
   } catch (e) { return null; }
 }
 
+function EfficiencyPage() {
+  var scopeS = useState("session"); var scope = scopeS[0], setScope = scopeS[1];
+  var rangeS = useState("last30"); var range = rangeS[0], setRange = rangeS[1];
+  var curS = useState(kabReadCur()); var cur = curS[0], setCur = curS[1];
+  var modeS = useState("uncached"); var mode = modeS[0], setMode = modeS[1];
+  var dS = useState(null); var d = dS[0], setD = dS[1];
+  var sidS = useState(null); var sid = sidS[0], setSid = sidS[1];
+  useEffect(function () { setSid(kabLastSessionId()); }, []);
+  useEffect(function () {
+    var alive = true;
+    Promise.all([
+      getJSON("/local?range=" + range + "&scope=all&tz=" + TZ),
+      getJSON("/strata"),
+      getJSON("/pricing"),
+      getJSON("/fx"),
+    ]).then(function (r) {
+      if (alive) setD({ local: r[0] || {}, strata: r[1] || {}, pricing: r[2] || {}, fx: r[3] || {} });
+    }).catch(function () { });
+    return function () { alive = false; };
+  }, [range]);
+  useEffect(function () {
+    function sync() { setCur(kabReadCur()); }
+    window.addEventListener("deepseek-usage:currency", sync);
+    return function () { window.removeEventListener("deepseek-usage:currency", sync); };
+  }, []);
+  if (!d) return jsx("div", { className: "d-chart-empty", children: "Загрузка…" });
+
+  var fx = d.fx || {};
+  var usdRub = Number(fx.usdRub) || 0;
+  var cnyRub = Number(fx.cnyRub) || 0;
+  var sym = cur === "USD" ? "$" : cur === "CNY" ? "¥" : "₽";
+  function conv(rub) { if (cur === "USD") return usdRub > 0 ? rub / usdRub : rub; if (cur === "CNY") return cnyRub > 0 ? rub / cnyRub : rub; return rub; }
+  function fmtMoney(rub) { return sym + conv(rub).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  var models = (d.pricing && d.pricing.models) || {};
+  var p = models["deepseek-v4.1-flash"] || models["deepseek-flash"] || { input: 0.3, output: 1.2, cacheRead: 0.006 };
+
+  var sessions = Array.isArray(d.local.sessions) ? d.local.sessions : [];
+  var current = null;
+  sessions.forEach(function (s) { if (s.sessionId === sid) current = s; });
+  var cwd = current ? current.cwd : "";
+  var scopeSessions = [];
+  if (scope === "session") { if (current) scopeSessions = [current]; }
+  else if (scope === "workspace") scopeSessions = sessions.filter(function (s) { return s.cwd === cwd; });
+  else scopeSessions = sessions;
+
+  var agg = { hit: 0, miss: 0, cacheWrite: 0, output: 0, requests: 0 };
+  scopeSessions.forEach(function (s) {
+    agg.hit += Number(s.hit) || 0; agg.miss += Number(s.miss) || 0;
+    agg.cacheWrite += Number(s.cacheWrite) || 0; agg.output += Number(s.output) || 0;
+    agg.requests += Number(s.requests) || 0;
+  });
+  var apiTokens = agg.hit + agg.miss + agg.cacheWrite + agg.output;
+  var apiActual = (agg.miss * p.input + agg.hit * p.cacheRead + agg.cacheWrite * (p.cacheWrite || 0) + agg.output * p.output) / 1e6 * usdRub;
+  var apiFull = ((agg.hit + agg.miss + agg.cacheWrite) * p.input + agg.output * p.output) / 1e6 * usdRub;
+
+  var intervals = [];
+  try {
+    var snap = kabSessions && kabSessions.list && kabSessions.list.getSnapshot();
+    var byId = (snap && snap.byId) || {};
+    Object.keys(byId).forEach(function (k) {
+      var row = byId[k] || {};
+      var start = Number(row.createdAt || (row.header && row.header.createdAt) || 0);
+      var end = Number(row.updatedAt || (row.header && row.header.updatedAt) || 0) || Date.now();
+      if (start > 0) intervals.push({ id: String(k), start: start, end: end });
+    });
+  } catch (e) { }
+  function norm(v) { return String(v || "").replace(/^session-/, ""); }
+  function sessionOfRun(r) {
+    if (r.session) return r.session;
+    var t = Date.parse(String(r.stamp || "").replace(" ", "T"));
+    if (!isFinite(t)) return "";
+    for (var i = 0; i < intervals.length; i++) {
+      if (t >= intervals[i].start && t <= intervals[i].end + 300000) return intervals[i].id;
+    }
+    return "";
+  }
+  var allRuns = (d.strata && d.strata.runs) || [];
+  var ids = {};
+  scopeSessions.forEach(function (s) { ids[norm(s.sessionId)] = true; });
+  var runs = allRuns.filter(function (r) {
+    if (scope === "all") return true;
+    var rid = norm(sessionOfRun(r));
+    return !!rid && ids[rid] === true;
+  });
+  var lPrompt = 0, lGen = 0, lOk = 0;
+  runs.forEach(function (r) { lPrompt += Number(r.prompt) || 0; lGen += Number(r.generated) || 0; if (r.ok) lOk++; });
+  var localNoCache = (lPrompt * p.input + lGen * p.output) / 1e6 * usdRub;
+  var localCache = (lPrompt * p.cacheRead + lGen * p.output) / 1e6 * usdRub;
+  var localEquiv = mode === "cached" ? localCache : localNoCache;
+  var totalTok = apiTokens + lPrompt + lGen;
+  var shareLocal = totalTok > 0 ? (lPrompt + lGen) / totalTok * 100 : 0;
+  var tz = TZ;
+
+  function chipBtn(label, active, onClick) {
+    return jsx("button", {
+      type: "button",
+      onClick: onClick,
+      style: { padding: "5px 11px", borderRadius: 8, border: active ? "1px solid var(--d-accent)" : "1px solid var(--d-border)", background: active ? "var(--d-accent)" : "var(--d-surface)", color: active ? "var(--d-on-accent)" : "var(--d-muted)", fontSize: 12.5, cursor: "pointer", fontWeight: active ? 600 : 400 },
+      children: label,
+    });
+  }
+  function card(lbl, big, sub, color) {
+    return jsx("div", { style: { background: "var(--d-surface)", border: "1px solid var(--d-border)", borderRadius: 12, padding: "13px 14px", minWidth: 0 }, children: [
+      jsx("div", { style: { fontSize: 11.5, color: "var(--d-muted)" }, children: lbl }),
+      jsx("div", { style: { fontSize: 23, fontWeight: 700, marginTop: 5, color: color || "var(--d-fg)", fontVariantNumeric: "tabular-nums" }, children: big }),
+      jsx("div", { style: { fontSize: 11.5, color: "var(--d-muted)", marginTop: 4, lineHeight: 1.35 }, children: sub }),
+    ] });
+  }
+  function row(l, v, color) {
+    return jsx("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 12.5, padding: "5px 0", borderBottom: "1px dashed var(--d-border)" }, children: [
+      jsx("span", { children: l }),
+      jsx("b", { style: { color: color || "var(--d-fg)" }, children: v }),
+    ] });
+  }
+  function fmtK2(n) { return Number(n || 0).toLocaleString("ru-RU", { maximumFractionDigits: 0 }); }
+
+  var runsSorted = runs.slice().sort(function (x, y) { return String(y.stamp).localeCompare(String(x.stamp)); });
+  var sessSorted = scopeSessions.slice().sort(function (x, y) { return (Number(y.tokens) || 0) - (Number(x.tokens) || 0); });
+
+  return jsxs("section", { style: { padding: "4px 0" }, children: [
+    jsxs("div", { style: { display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10, alignItems: "center" }, children: [
+      chipBtn("Эта сессия", scope === "session", function () { setScope("session"); }),
+      chipBtn("Рабочее пространство", scope === "workspace", function () { setScope("workspace"); }),
+      chipBtn("Весь трафик", scope === "all", function () { setScope("all"); }),
+      jsx("span", { style: { flex: 1 } }),
+      chipBtn("Сегодня", range === "today", function () { setRange("today"); }),
+      chipBtn("7 дней", range === "last7", function () { setRange("last7"); }),
+      chipBtn("30 дней", range === "last30", function () { setRange("last30"); }),
+    ] }),
+    jsxs("div", { style: { display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12, alignItems: "center" }, children: [
+      chipBtn("Как есть (с кэшем)", mode === "cached", function () { setMode("cached"); }),
+      chipBtn("Без кэша — честная цена", mode === "uncached", function () { setMode("uncached"); }),
+      jsx("span", { style: { flex: 1 } }),
+      chipBtn("₽", cur === "RUB", function () { kabWriteCur("RUB"); window.dispatchEvent(new Event("deepseek-usage:currency")); }),
+      chipBtn("$", cur === "USD", function () { kabWriteCur("USD"); window.dispatchEvent(new Event("deepseek-usage:currency")); }),
+      chipBtn("¥", cur === "CNY", function () { kabWriteCur("CNY"); window.dispatchEvent(new Event("deepseek-usage:currency")); }),
+    ] }),
+    jsxs("div", { style: { display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10, marginBottom: 14 }, children: [
+      card("Токенов всего", fmtK2(totalTok), "API " + fmtK2(apiTokens) + " · локально " + fmtK2(lPrompt + lGen) + " (" + shareLocal.toFixed(2) + " %)"),
+      card("Заплачено по API", fmtMoney(apiActual), agg.requests + " запросов · кэш " + (apiTokens > 0 ? ((agg.hit / (agg.hit + agg.miss || 1)) * 100).toFixed(1) : "0") + " %", "var(--d-danger)"),
+      card("Если бы всё через API (без кэша)", fmtMoney(apiFull + localNoCache), "из них локальные — " + fmtMoney(localNoCache)),
+      card("Экономия от локальной модели", fmtMoney(localEquiv), runs.length + " прогонов · " + shareLocal.toFixed(2) + " % трафика", "var(--d-success)"),
+    ] }),
+    jsx("div", { style: { background: "var(--d-surface)", border: "1px solid var(--d-border)", borderRadius: 12, padding: "13px 14px", marginBottom: 14 }, children: [
+      jsx("h3", { style: { margin: "0 0 8px", fontSize: 13, fontWeight: 600 }, children: "Разложение честной цены" }),
+      row("API фактически (кэш учтён)", fmtMoney(apiActual)),
+      row("API без кэша", fmtMoney(apiFull)),
+      row("Локальные токены (без кэша)", fmtMoney(localNoCache)),
+      row("Локальные токены (с кэшем)", fmtMoney(localCache)),
+      row("Экономия кэша", fmtMoney(Math.max(0, apiFull - apiActual)), "var(--d-success)"),
+      row("Экономия локальной модели", fmtMoney(localEquiv), "var(--d-success)"),
+    ] }),
+    jsxs("details", { open: false, style: { background: "var(--d-surface)", border: "1px solid var(--d-border)", borderRadius: 12, padding: "10px 14px", marginBottom: 10 }, children: [
+      jsx("summary", { style: { fontSize: 13, fontWeight: 600, cursor: "pointer" }, children: "Локальная модель — по задачам (" + runs.length + ")" }),
+      jsx("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: 12.5, marginTop: 8 }, children: [
+        jsx("thead", { children: jsx("tr", { children: ["Когда", "Задача", "Шаги", "Чтение", "Ответ", "Эквивалент", "Итог"].map(function (h, i) { return jsx("th", { style: { textAlign: i >= 2 && i <= 5 ? "right" : "left", color: "var(--d-muted)", fontWeight: 500, padding: "6px 8px", borderBottom: "1px solid var(--d-border)" }, children: h }, i); }) }) }),
+        jsx("tbody", { children: runsSorted.map(function (x, idx) {
+          var eq = ((Number(x.prompt) || 0) * p.input + (Number(x.generated) || 0) * p.output) / 1e6 * usdRub;
+          return jsx("tr", { children: [
+            jsx("td", { style: tdStyle(), children: x.stamp }),
+            jsx("td", { style: tdStyle(), children: String(x.task || "").slice(0, 70) }),
+            jsx("td", { style: tdStyle(true), children: x.steps }),
+            jsx("td", { style: tdStyle(true), children: fmtK2(x.prompt) }),
+            jsx("td", { style: tdStyle(true), children: fmtK2(x.generated) }),
+            jsx("td", { style: tdStyle(true), children: fmtMoney(eq) }),
+            jsx("td", { style: tdStyle(), children: x.ok ? "ок" : "не ок" }),
+          ] }, idx);
+        }) }),
+      ] }),
+    ] }),
+    jsxs("details", { style: { background: "var(--d-surface)", border: "1px solid var(--d-border)", borderRadius: 12, padding: "10px 14px", marginBottom: 10 }, children: [
+      jsx("summary", { style: { fontSize: 13, fontWeight: 600, cursor: "pointer" }, children: "Сессии (" + scopeSessions.length + ")" }),
+      jsx("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: 12.5, marginTop: 8 }, children: [
+        jsx("thead", { children: jsx("tr", { children: ["Сессия", "Токены API", "Стоимость", "Кэш"].map(function (h, i) { return jsx("th", { style: { textAlign: i ? "right" : "left", color: "var(--d-muted)", fontWeight: 500, padding: "6px 8px", borderBottom: "1px solid var(--d-border)" }, children: h }, i); }) }) }),
+        jsx("tbody", { children: sessSorted.map(function (s, idx) {
+          var cost = (Number(s.miss) || 0) * p.input + (Number(s.hit) || 0) * p.cacheRead + (Number(s.output) || 0) * p.output;
+          return jsx("tr", { children: [
+            jsx("td", { style: tdStyle(), children: String(s.title || s.sessionId).slice(0, 48) }),
+            jsx("td", { style: tdStyle(true), children: fmtK2(s.tokens) }),
+            jsx("td", { style: tdStyle(true), children: fmtMoney(cost / 1e6 * usdRub) }),
+            jsx("td", { style: tdStyle(true), children: (Number(s.hitRate) || 0).toFixed(1) + " %" }),
+          ] }, idx);
+        }) }),
+      ] }),
+    ] }),
+    jsx("div", { style: { fontSize: 11.5, color: "var(--d-muted)", lineHeight: 1.45 }, children: "«Без кэша» — весь ввод по полной цене " + p.input + " $/1M, вывод " + p.output + " $/1M; локальные токены — замещённая часть этой цены. «Как есть» — кэш по " + p.cacheRead + " $/1M. Курс ЦБ: 1 $ = " + usdRub + " ₽, 1 ¥ = " + cnyRub + " ₽. Локальные прогоны без записанной сессии отнесены по времени." }),
+  ] });
+}
+
+function tdStyle(right) { return { padding: "6px 8px", borderBottom: "1px solid var(--d-border)", textAlign: right ? "right" : "left", fontVariantNumeric: "tabular-nums" }; }
+
+function StrataSummary() {
+  var s = useState({ runs: 0, tokens: 0, equiv: null });
+  var d = s[0], setD = s[1];
+  useEffect(function () {
+    var alive = true;
+    Promise.all([getJSON("/strata"), getJSON("/pricing"), getJSON("/fx")]).then(function (r) {
+      if (!alive) return;
+      var t = (r[0] && r[0].totals) || {};
+      var models = (r[1] && r[1].models) || {};
+      var pr = models["deepseek-v4.1-flash"] || models["deepseek-flash"] || { input: 0.3, output: 1.2 };
+      var fx = Number(r[2] && r[2].usdRub) || 0;
+      var equiv = ((Number(t.prompt) || 0) * pr.input + (Number(t.generated) || 0) * pr.output) / 1e6 * fx;
+      setD({ runs: Number(t.runs) || 0, tokens: Number(t.tokens) || 0, equiv: equiv });
+    }).catch(function () { });
+    return function () { alive = false; };
+  }, []);
+  if (!d.runs && !d.tokens) return null;
+  return jsx("div", {
+    style: { padding: "10px 16px", borderTop: "1px solid var(--d-border, rgba(0,0,0,.08))", fontSize: "12px", color: "var(--d-muted)" },
+    children: "Локальная модель (Страта): " + d.runs + " прогонов · " + fmtK(d.tokens) + " токенов · экономия ≈ " + (d.equiv != null ? d.equiv.toFixed(2) : "—") + " ₽",
+  });
+}
+
 function SessionChip(props) {
   var sessionId = (props && (props.sessionId || (props.session && props.session.id))) || null;
   if (!sessionId) sessionId = kabLastSessionId();
@@ -2642,18 +2869,36 @@ function SessionChip(props) {
   var dataS = useState({ tokens: 0, cost: 0, ready: false });
   var data = dataS[0];
   var setData = dataS[1];
+  var locS = useState({ tokens: 0, runs: 0 });
+  var loc = locS[0];
+  var setLoc = locS[1];
   var loadRef = useRef(null);
+
+  useEffect(function () {
+    var alive = true;
+    function loadLocal() {
+      getJSON("/strata").then(function (payload) {
+        if (!alive || !payload) return;
+        var t = payload.totals || {};
+        setLoc({ tokens: Number(t.tokens) || 0, runs: Number(t.runs) || 0 });
+      }).catch(function () { });
+    }
+    loadLocal();
+    var timer = window.setInterval(loadLocal, 300000);
+    return function () { alive = false; window.clearInterval(timer); };
+  }, []);
 
   useEffect(function () {
     if (!sessionId) return undefined;
     var alive = true;
+    function normId(v) { return String(v || "").replace(/^session-/, ""); }
     function load() {
       var path = "/local?range=last30&scope=all&tz=" + TZ;
       getJSON(path).then(function (payload) {
         if (!alive || !payload) return;
         var rows = Array.isArray(payload.sessions) ? payload.sessions : [];
         var found = null;
-        rows.forEach(function (row) { if (row.sessionId === sessionId) found = row; });
+        rows.forEach(function (row) { if (normId(row.sessionId) === normId(sessionId)) found = row; });
         setData({ tokens: found ? Number(found.tokens) || 0 : 0, cost: found ? Number(found.cost) || 0 : 0, ready: true });
       }).catch(function () { });
     }
@@ -2718,12 +2963,15 @@ function SessionChip(props) {
   return jsx("span", {
     style: anchorStyle,
     children: jsx("span", {
-      style: pillStyle,
-      title: "Расход этого чата за 30 дней, по текущим ценам DeepSeek",
+      style: Object.assign({}, pillStyle, { cursor: "pointer" }),
+      title: "Расход этого чата за 30 дней и локальная модель. Нажмите — откроется отчёт.",
+      onClick: function () { window.dispatchEvent(new Event("deepseek-usage:open-panel")); },
       children: [
         jsx("span", { style: { overflow: "hidden", textOverflow: "ellipsis" }, children: fmtK(data.tokens || 0) + " ток" }),
         jsx("span", { style: { color: "var(--dsw-alias-separator-primary)", margin: "0 2px" }, children: "·" }),
         jsx("span", { children: money }),
+        jsx("span", { style: { color: "var(--dsw-alias-separator-primary)", margin: "0 2px" }, children: "·" }),
+        jsx("span", { children: "лок " + fmtK(loc.tokens || 0) }),
       ],
     }),
   });
