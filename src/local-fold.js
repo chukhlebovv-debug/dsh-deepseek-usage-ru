@@ -105,6 +105,13 @@ function sampleOf(event) {
       usage: event.data.chunk.usage,
     };
   }
+  if (event?.type === "compaction/summary" && event.data?.usage !== undefined) {
+    // Сводка сжатия — отдельный оплачиваемый вызов модели; в карточке сессии её usage не показывается.
+    return {
+      key: `summary:${event.seq ?? "?"}`,
+      usage: event.data.usage,
+    };
+  }
   if (event?.type === "assistant/message" || event?.type === "assistant/attempt") {
     const stream = event.data?.stream ?? [];
     const sample = stream.filter((record) => record.type === "chunk" && record.chunk?.type === "usage").at(-1);
@@ -136,6 +143,10 @@ function provenanceOf(event) {
           : UNKNOWN,
       model: source.model,
     };
+  }
+  // compaction/summary пишет провайдера и модель прямо в data.
+  if (typeof event?.data?.provider === "string" && typeof event?.data?.model === "string") {
+    return { provider: event.data.provider || UNKNOWN, model: event.data.model };
   }
   const config = event?.data?.header?.config;
   if (config !== undefined && typeof config.model === "string") {

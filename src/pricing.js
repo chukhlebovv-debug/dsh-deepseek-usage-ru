@@ -6,6 +6,25 @@ export const DEFAULT_USD_TO_CNY = 6.7;
 export const UNPRICED = "unpriced";
 const PRICE_FIELDS = ["input", "output", "cacheRead", "cacheWrite"];
 const TOKEN_FIELDS = ["hit", "miss", "cacheWrite", "output"];
+
+/**
+ * Ценовой множитель официального DeepSeek API по времени запроса:
+ * 1 — пик (пн–пт 01:00–04:00 и 06:00–10:00 UTC), 0.5 — всё остальное время,
+ * включая выходные (скидка 50 % на все три потока). Китайские праздники
+ * отдельно не перечислены: в праздник оценка останется пиковой.
+ * @param {number|string|Date} time
+ * @returns {number}
+ */
+export function deepSeekTimeFactor(time) {
+  const ms = time instanceof Date ? time.getTime() : Number(time);
+  if (!Number.isFinite(ms)) return 1;
+  const d = new Date(ms);
+  const day = d.getUTCDay();
+  const hour = d.getUTCHours();
+  if (day === 0 || day === 6) return 0.5;
+  const peak = (hour >= 1 && hour < 4) || (hour >= 6 && hour < 10);
+  return peak ? 1 : 0.5;
+}
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 function nonnegative(value, label) {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
@@ -113,11 +132,12 @@ export function createPricing(config = {}) {
   const snapshot = { ...(config.snapshot ?? DEFAULT_SNAPSHOT), models: [...models.values()] };
   const pricer = createPricer({ ...config, snapshot });
   const fxReady = pricer.meta.usdToCny > 0;
-  function quote(model, buckets = {}) {
+  function quote(model, buckets = {}, timeFactor = 1) {
     const total = totalOf(buckets);
     const amount = enabled ? pricer.costOf({ ...buckets, model }) : null;
     const pricedTokens = amount ? total : 0;
-    const usd = total === 0 ? 0 : amount?.total ?? null;
+    const factor = Number.isFinite(timeFactor) && timeFactor > 0 ? timeFactor : 1;
+    const usd = total === 0 ? 0 : amount === null ? null : amount.total * factor;
     const cost = total === 0 ? 0 : pricer.toCny(usd);
     return { cost, usd, currency: "CNY", fxReady, usdToCny: pricer.meta.usdToCny,
       priced: amount !== null, pricedTokens, unpricedTokens: total - pricedTokens,

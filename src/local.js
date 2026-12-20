@@ -27,7 +27,7 @@
  */
 
 import { cacheHitRate, foldSession, parseRouteKey, totalTokens, zeroBuckets } from "./local-fold.js";
-import { analyzeCache, createPricing } from "./pricing.js";
+import { analyzeCache, createPricing, deepSeekTimeFactor } from "./pricing.js";
 
 export const DEFAULT_OFFICIAL_PROVIDERS = ["deepseek-official", "deepseek-account", "deepseek"];
 
@@ -139,10 +139,13 @@ function aggregate(state, options) {
       const date = hour.slice(0, 10);
       if (date < from || date > to) continue;
       const point = pointFor(granularity === "hour" ? hour : date, date, Number(hour.slice(11, 13)));
+      // hour — локальный час; переводим его в UTC, чтобы применить официальное расписание скидок DeepSeek.
+      const utcHourMs = Date.parse(hour + ":00:00Z") - tz * 1000;
       for (const [route, buckets] of routes) {
         const { provider, model } = parseRouteKey(route);
         if (scope !== "all" && !officialProviders.has(provider)) continue;
-        const quote = pricing.quote(model, buckets);
+        const timeFactor = officialProviders.has(provider) ? deepSeekTimeFactor(utcHourMs) : 1;
+        const quote = pricing.quote(model, buckets, timeFactor);
         const pointModel = point.models.get(model) ?? accumulator({ model });
         const globalModel = models.get(model) ?? accumulator({ model });
         const sessionModel = sessionModels.get(model) ?? accumulator({ model });
