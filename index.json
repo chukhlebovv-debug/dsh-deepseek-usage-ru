@@ -43,6 +43,18 @@
       },
       "versions": [
         {
+          "version": "0.1.18",
+          "publishTimestamp": 1797763672,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/chukhlebovv-debug/dsh-deepseek-usage-ru",
+            "commit": "e19a4ce0b3e140876a0750f0fdbad464faeb332d"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-0 <0.3.0"
+          }
+        },
+        {
           "version": "0.1.9-ru.1",
           "publishTimestamp": 1795381800,
           "source": {
